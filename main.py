@@ -1,7 +1,4 @@
 
-# BoxWay — лабораторна робота №1
-# Класична логічна гра Sokoban
-
 import msvcrt
 import sys
 import time

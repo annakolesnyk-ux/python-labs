@@ -1,6 +1,17 @@
 
+# Віртуальне середовище Python
 .venv/
+venv/
+env/
+
+# Кеш Python
 __pycache__/
 *.py[cod]
+
+# Налаштування редакторів
 .vscode/
 .idea/
+
+# Системні файли
+.DS_Store
+Thumbs.db
