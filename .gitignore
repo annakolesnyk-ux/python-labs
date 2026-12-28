@@ -6,7 +6,6 @@ env/
 # Кеш Python
 __pycache__/
 *.py[cod]
-.pytest_cache/
 
 # Налаштування редакторів
 .vscode/
@@ -18,3 +17,7 @@ Thumbs.db
 
 # Дані
 data/
+
+# Кеш тестів і перевірки типів
+.pytest_cache/
+.mypy_cache/

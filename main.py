@@ -1,18 +1,21 @@
-"""BoxWay — консольна головоломка. ЛБ3: об'єктно-орієнтоване програмування."""
+"""BoxWay — консольна головоломка. Меню, керування та запуск гри."""
 
+import logging
 import os
 import sys
 import time
+from typing import Callable, Sequence
 
-from engine import (
+from boxway.engine import (
     BOX, BOX_ON_TARGET, CELL_PROPERTIES, FLOOR, PLAYER, PLAYER_ON_TARGET,
-    TARGET, WALL, Direction, Game, GameState, load_levels,
+    TARGET, WALL, BASE_DIR, Direction, Game, GameState, InvalidLevel, Level, load_levels,
 )
-from records import (
+from boxway.records import (
+    Result, Summary,
     best_record, finish_game, is_unlocked, load_results, passed_levels, result_key,
 )
 
-if os.name == "nt":
+if sys.platform == "win32":
     import msvcrt
 
 
@@ -25,12 +28,22 @@ PAUSE_KEY = "p"
 RESTART_KEY = "r"
 MENU_KEY = "q"
 HELP_KEY = "h"
+
+
+def make_move_handler(direction: Direction) -> Callable[[Game], bool]:
+    """Створює обробник, який пам’ятає напрямок руху."""
+    def move(game: Game) -> bool:
+        return game.update(direction)
+    return move
+
+
 DIRECTIONS = {
     "w": Direction.UP,
     "a": Direction.LEFT,
     "s": Direction.DOWN,
     "d": Direction.RIGHT,
 }
+MOVE_HANDLERS = {key: make_move_handler(direction) for key, direction in DIRECTIONS.items()}
 ARROWS = {"H": "w", "K": "a", "P": "s", "M": "d"}
 
 RESET = "\033[0m"
@@ -53,43 +66,43 @@ SYMBOL_COLORS = {
 USE_ANSI = False
 
 
-def configure_console():
+def configure_console() -> None:
     """Налаштовує кодування та підтримку кольорів поточного термінала."""
     global USE_ANSI
     USE_ANSI = sys.stdout.isatty()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    if os.name == "nt" and USE_ANSI:
+    if sys.platform == "win32" and USE_ANSI:
         os.system("")
 
 
-def clear_screen():
+def clear_screen() -> None:
     if USE_ANSI:
         print("\033[2J\033[H", end="", flush=True)
 
 
-def set_cursor(visible):
+def set_cursor(visible: bool) -> None:
     if USE_ANSI:
         print("\033[?25h" if visible else "\033[?25l", end="", flush=True)
 
 
-def color_symbol(symbol):
+def color_symbol(symbol: str) -> str:
     if not USE_ANSI:
         return symbol
     return SYMBOL_COLORS.get(symbol, WHITE) + symbol + RESET
 
 
-def format_time(seconds):
+def format_time(seconds: float) -> str:
     return f"{seconds:.1f} с"
 
 
-def record_text(record):
+def record_text(record: Result | None) -> str:
     if record is None:
         return "ще немає"
     return f'{record["moves"]} ход. / {format_time(record["seconds"])}'
 
 
-def read_choice(options, default=None):
+def read_choice(options: Sequence[str], default: str | None = None) -> str:
     """Зчитує коректний пункт меню; неправильне введення повторюється."""
     while True:
         choice = input("Ваш вибір: ").strip()
@@ -100,11 +113,11 @@ def read_choice(options, default=None):
         print("Оберіть один із запропонованих пунктів.")
 
 
-def wait_enter():
+def wait_enter() -> None:
     input("\nНатисніть Enter для продовження...")
 
 
-def confirm_action(message):
+def confirm_action(message: str) -> bool:
     """Показує діалог підтвердження і повертає вибір користувача."""
     clear_screen()
     print(message)
@@ -117,10 +130,14 @@ class ConsoleView:
     """Відображає стан рушія та зчитує команди користувача."""
 
     @staticmethod
-    def map_lines(game):
+    def map_lines(game: Game) -> list[str]:
         """Створює рядки поля з кольоровими клітинками, ящиками та гравцем."""
-        # __str__ поля повертає статичну мапу, на яку накладаємо сутності.
-        picture = [list(row) for row in str(game.field).splitlines()]
+        # Зрізи поля повертають клітинки одного рядка.
+        field = game.field
+        picture = [
+            [str(cell) for cell in field[start:start + field.width]]
+            for start in range(0, len(field), field.width)
+        ]
         for box in game.boxes.values():
             position = box.position
             picture[position.y][position.x] = str(box)
@@ -128,7 +145,7 @@ class ConsoleView:
         picture[position.y][position.x] = str(game.player)
         return ["".join(color_symbol(symbol) for symbol in row) for row in picture]
 
-    def render(self, game, record):
+    def render(self, game: Game, record: Result | None) -> None:
         """Малює ігрове поле, панель стану та підказки керування."""
         level = game.level
         lines = [
@@ -159,12 +176,12 @@ class ConsoleView:
         else:
             print("\n".join(lines), flush=True)
 
-    def read_input(self, game, record):
+    def read_input(self, game: Game, record: Result | None) -> str:
         """Повертає натиснуту клавішу; у Windows оновлює час під час очікування."""
-        if os.name == "nt" and sys.stdin.isatty():
+        if sys.platform == "win32" and sys.stdin.isatty():
             last_second = int(game.elapsed_time)
 
-            def refresh_timer():
+            def refresh_timer() -> None:
                 # Вкладена функція пам'ятає останню відображену секунду.
                 nonlocal last_second
                 second = int(game.elapsed_time)
@@ -185,7 +202,7 @@ class ConsoleView:
 
         return input("Ваш хід: ").strip().lower()
 
-    def show_help(self):
+    def show_help(self) -> None:
         """Показує правила, керування й легенду символів та очікує Enter."""
         clear_screen()
         print("========== ДОВІДКА ==========")
@@ -206,7 +223,7 @@ class ConsoleView:
             print(f"{label} — {properties['name']}")
         wait_enter()
 
-    def pause_menu(self, game, record):
+    def pause_menu(self, game: Game, record: Result | None) -> str:
         """Показує меню паузи разом із полем і повертає обрану дію."""
         game.pause()
         set_cursor(True)
@@ -232,7 +249,7 @@ class ConsoleView:
                     return "menu"
 
 
-def change_player_name(current_name):
+def change_player_name(current_name: str) -> str:
     """Повертає нове ім'я або залишає попереднє, якщо введення некоректне."""
     clear_screen()
     name = input(f"Ім'я гравця ({current_name}): ").strip()
@@ -245,13 +262,13 @@ def change_player_name(current_name):
     return name
 
 
-def choose_level(levels, results):
+def choose_level(levels: list[Level | InvalidLevel], results: list[Result]) -> int | None:
     clear_screen()
     print("========== ВИБІР РІВНЯ ==========")
     passed = passed_levels(results)
     records = {level.id: best_record(results, level.id) for level in levels}
     for index, level in enumerate(levels, start=1):
-        if level.error:
+        if isinstance(level, InvalidLevel):
             print(f"{index}. {level.name} — ПОМИЛКА ФАЙЛУ")
             continue
         if level.id in passed:
@@ -270,7 +287,7 @@ def choose_level(levels, results):
         return None
     index = int(choice) - 1
 
-    if levels[index].error:
+    if isinstance(levels[index], InvalidLevel):
         print(f"Некоректна мапа: {levels[index].path.name}")
         print(levels[index].error)
         wait_enter()
@@ -282,11 +299,11 @@ def choose_level(levels, results):
     return index
 
 
-def table_line(values, widths):
+def table_line(values: Sequence[object], widths: Sequence[int]) -> str:
     return " | ".join(f"{str(value):<{width}}" for value, width in zip(values, widths))
 
 
-def show_leaderboard(levels, results):
+def show_leaderboard(levels: list[Level | InvalidLevel], results: list[Result]) -> None:
     clear_screen()
     print("========== ТАБЛИЦЯ РЕКОРДІВ ==========")
     print(f"Найкращі {TOP_RESULTS} проходжень кожного рівня.")
@@ -296,7 +313,7 @@ def show_leaderboard(levels, results):
         print("Рівні відсутні.")
 
     for level in levels:
-        if level.error:
+        if isinstance(level, InvalidLevel):
             continue
         print(f"Рівень {level.id}: {level.name}")
         wins = [
@@ -316,7 +333,8 @@ def show_leaderboard(levels, results):
     wait_enter()
 
 
-def play_level(level, results, player_name, view):
+def play_level(level: Level, results: list[Result], player_name: str,
+               view: ConsoleView) -> tuple[Game, Summary] | None:
     """Керує циклом партії: ввід → оновлення стану → вивід."""
     game = Game(level)
     record = best_record(results, level.id)
@@ -364,7 +382,11 @@ def play_level(level, results, player_name, view):
                 clear_screen()
                 set_cursor(False)
             else:
-                game.update(DIRECTIONS.get(command))
+                handler = MOVE_HANDLERS.get(command)
+                if handler is None:
+                    game.update(None)
+                else:
+                    handler(game)
 
             view.render(game, record)
 
@@ -374,7 +396,8 @@ def play_level(level, results, player_name, view):
         set_cursor(True)
 
 
-def result_screen(levels, index, game, summary, results, view):
+def result_screen(levels: list[Level | InvalidLevel], index: int, game: Game,
+                  summary: Summary, results: list[Result], view: ConsoleView) -> str:
     """Показує підсумок завершеної партії та повертає наступну дію."""
     result, new_record, save_error = summary
     won = game.state is GameState.WON
@@ -415,12 +438,13 @@ def result_screen(levels, index, game, summary, results, view):
     return read_choice(options, default=default)
 
 
-def play_levels(levels, start_index, results, player_name, view):
+def play_levels(levels: list[Level | InvalidLevel], start_index: int,
+                results: list[Result], player_name: str, view: ConsoleView) -> None:
     """Послідовно запускає відкриті рівні та обробляє переходи між ними."""
     index = start_index
     while 0 <= index < len(levels):
         level = levels[index]
-        if level.error:
+        if isinstance(level, InvalidLevel):
             clear_screen()
             print(f"Не вдалося завантажити {level.path.name}:")
             print(level.error)
@@ -442,7 +466,7 @@ def play_levels(levels, start_index, results, player_name, view):
             index += 1
 
 
-def first_unpassed_index(levels, results):
+def first_unpassed_index(levels: list[Level | InvalidLevel], results: list[Result]) -> int:
     passed = passed_levels(results)
     for index, level in enumerate(levels):
         if level.id not in passed:
@@ -450,7 +474,7 @@ def first_unpassed_index(levels, results):
     return 0
 
 
-def main():
+def main() -> None:
     """Запускає головне меню та організовує переходи між екранами."""
     view = ConsoleView()
     player_name = "Гравець"
@@ -483,31 +507,52 @@ def main():
             print("\nУ папці levels немає файлів рівнів.")
 
         choice = read_choice(("0", "1", "2", "3", "4", "5"))
-        if choice == "0":
-            print("Дякуємо за гру!")
-            break
-        if choice == "4":
-            player_name = change_player_name(player_name)
-        elif choice == "3":
-            show_leaderboard(levels, results)
-        elif choice == "5":
-            view.show_help()
-        elif not levels:
-            print("Додайте текстові файли до папки levels.")
-            wait_enter()
-        elif choice == "1":
-            play_levels(levels, first_unpassed_index(levels, results), results, player_name, view)
-        elif choice == "2":
-            index = choose_level(levels, results)
-            if index is not None:
-                play_levels(levels, index, results, player_name, view)
+        match choice:
+            case "0":
+                print("Дякуємо за гру!")
+                break
+            case "4":
+                player_name = change_player_name(player_name)
+            case "3":
+                show_leaderboard(levels, results)
+            case "5":
+                view.show_help()
+            case "1" | "2" if not levels:
+                print("Додайте текстові файли до папки levels.")
+                wait_enter()
+            case "1":
+                play_levels(levels, first_unpassed_index(levels, results), results, player_name, view)
+            case "2":
+                index = choose_level(levels, results)
+                if index is not None:
+                    play_levels(levels, index, results, player_name, view)
+            case _:
+                continue
+
+
+
+def configure_logging() -> None:
+    """Створює локальний журнал діагностики, якщо доступна папка data."""
+    try:
+        (BASE_DIR / "data").mkdir(parents=True, exist_ok=True)
+        logging.basicConfig(
+            filename=BASE_DIR / "data" / "game.log",
+            encoding="utf-8", level=logging.DEBUG,
+            format="%(asctime)s %(levelname)s %(message)s",
+        )
+    except OSError as error:
+        print(f"Не вдалося відкрити журнал налагодження: {error}")
 
 
 if __name__ == "__main__":
     configure_console()
+    configure_logging()
     try:
+        logging.info("Гру запущено")
         main()
     except (KeyboardInterrupt, EOFError):
         print("\nГру завершено.")
     finally:
+        logging.info("Гру завершено")
         set_cursor(True)
+        logging.shutdown()

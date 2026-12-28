@@ -1,13 +1,17 @@
-"""Рушій BoxWay: рівні, клітинки, сутності та правила гри."""
+"""Рушій BoxWay: клітинки, сутності, рівні та правила гри."""
 
+from __future__ import annotations
+
+import logging
 import time
 from enum import Enum
+from functools import wraps
 from pathlib import Path
+from typing import Callable, Iterator, TypedDict, overload
 
-
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parent.parent
 LEVELS_DIR = BASE_DIR / "levels"
-RESULTS_FILE = BASE_DIR / "data" / "results.txt"
+logger = logging.getLogger(__name__)
 
 WALL = "#"
 FLOOR = " "
@@ -19,8 +23,15 @@ BOX_ON_TARGET = "*"
 MIN_MAP_SIZE = 3
 METADATA_SEPARATOR = "---"
 
+class CellProperties(TypedDict):
+    name: str
+    passable: bool
+    terrain: str
+    entity: str | None
+
+
 # Словник із ЛБ2: символ -> дані для завантаження та відображення.
-CELL_PROPERTIES = {
+CELL_PROPERTIES: dict[str, CellProperties] = {
     WALL: {"name": "Стіна", "passable": False, "terrain": WALL, "entity": None},
     FLOOR: {"name": "Підлога", "passable": True, "terrain": FLOOR, "entity": None},
     TARGET: {"name": "Ціль", "passable": True, "terrain": TARGET, "entity": None},
@@ -34,6 +45,8 @@ CELL_PROPERTIES = {
     },
 }
 
+
+# Напрямки, стани та координати
 
 class Direction(Enum):
     """Чотири напрямки руху; значення — кортежі (dx, dy)."""
@@ -59,42 +72,44 @@ class Position:
     Координати зберігаються кортежем, а зміщення повертає новий об'єкт.
     """
 
-    def __init__(self, x, y):
+    def __init__(self, x: int, y: int) -> None:
         self.__coordinates = (x, y)
 
     @property
-    def x(self):
+    def x(self) -> int:
         """Повертає горизонтальну координату."""
         return self.__coordinates[0]
 
     @property
-    def y(self):
+    def y(self) -> int:
         """Повертає вертикальну координату."""
         return self.__coordinates[1]
 
-    def shifted(self, direction):
+    def shifted(self, direction: Direction) -> Position:
         """Повертає нову позицію після зміщення в заданому напрямку."""
         x, y = self.__coordinates
         dx, dy = direction.value
         return Position(x + dx, y + dy)
 
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
         if not isinstance(other, Position):
             return NotImplemented
         return self.__coordinates == other.__coordinates
 
-    def __hash__(self):
+    def __hash__(self) -> int:
         return hash(self.__coordinates)
 
-    def __lt__(self, other):
+    def __lt__(self, other: object) -> bool:
         if not isinstance(other, Position):
             return NotImplemented
         # Сортування позицій у порядку рядків мапи.
         return (self.y, self.x) < (other.y, other.x)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"Position({self.x}, {self.y})"
 
+
+# Рухомі сутності та клітинки
 
 class Entity:
     """Базова рухома сутність: позиція та стан перебування на цілі."""
@@ -102,16 +117,16 @@ class Entity:
     symbol = FLOOR
     target_symbol = TARGET
 
-    def __init__(self, position):
+    def __init__(self, position: Position) -> None:
         self.position = position
         self.on_target = False
 
     @property
-    def display_symbol(self):
+    def display_symbol(self) -> str:
         """Повертає символ сутності з урахуванням цільової клітинки."""
         return self.target_symbol if self.on_target else self.symbol
 
-    def __str__(self):
+    def __str__(self) -> str:
         return self.display_symbol
 
 
@@ -135,15 +150,15 @@ class Cell:
     symbol = FLOOR
     is_target = False
 
-    def __init__(self, position):
+    def __init__(self, position: Position) -> None:
         self.position = position
 
     @property
-    def passable(self):
+    def passable(self) -> bool:
         """Повертає прохідність клітинки за словником властивостей."""
         return CELL_PROPERTIES[self.symbol]["passable"]
 
-    def on_enter(self, entity):
+    def on_enter(self, entity: Entity) -> bool:
         """Переміщує сутність на прохідну клітинку й прибирає ознаку цілі."""
         if not self.passable:
             return False
@@ -151,7 +166,7 @@ class Cell:
         entity.on_target = False
         return True
 
-    def __str__(self):
+    def __str__(self) -> str:
         return self.symbol
 
 
@@ -164,7 +179,7 @@ class Wall(Cell):
 
     symbol = WALL
 
-    def on_enter(self, entity):
+    def on_enter(self, entity: Entity) -> bool:
         """Забороняє переміщення на стіну."""
         return False
 
@@ -175,7 +190,7 @@ class Target(Cell):
     symbol = TARGET
     is_target = True
 
-    def on_enter(self, entity):
+    def on_enter(self, entity: Entity) -> bool:
         """Переміщує сутність на ціль та оновлює її стан."""
         if super().on_enter(entity):
             entity.on_target = True
@@ -183,50 +198,78 @@ class Target(Cell):
         return False
 
 
+# Ігрове поле
+
 class Field:
     """Прямокутне поле з об'єктами клітинок у списку списків.
 
-    Підтримує len(field), field[position], position in field і перебір клітинок.
+    Підтримує len(field), field[position], field[index], field[start:stop] і перебір.
     """
 
-    CELL_TYPES = {WALL: Wall, FLOOR: Floor, TARGET: Target}
+    CELL_TYPES: dict[str, type[Cell]] = {WALL: Wall, FLOOR: Floor, TARGET: Target}
 
-    def __init__(self, terrain):
+    def __init__(self, terrain: list[list[str]]) -> None:
         self.width = len(terrain[0])
         self.height = len(terrain)
-        self._cells = [[] for _ in terrain]
+        self._cells: list[list[Cell]] = [[] for _ in terrain]
         for y, row in enumerate(terrain):
             self._cells[y] = [
                 self.CELL_TYPES[symbol](Position(x, y))
                 for x, symbol in enumerate(row)
             ]
-        self.targets = {cell.position for cell in self if cell.is_target}
+        self.targets = set(self.iter_targets())
 
-    def __len__(self):
+    def __len__(self) -> int:
         return self.width * self.height
 
-    def __contains__(self, position):
+    def __contains__(self, position: Position) -> bool:
         return (
             0 <= position.x < self.width
             and 0 <= position.y < self.height
         )
 
-    def __getitem__(self, position):
-        if position not in self:
-            raise IndexError("Координата за межами поля")
-        return self._cells[position.y][position.x]
+    @overload
+    def __getitem__(self, index: Position | int) -> Cell: ...
 
-    def __iter__(self):
+    @overload
+    def __getitem__(self, index: slice) -> list[Cell]: ...
+
+    def __getitem__(self, index: Position | int | slice) -> Cell | list[Cell]:
+        """Доступ за координатою, порядковим номером або зрізом."""
+        if isinstance(index, slice):
+            return list(self)[index]
+        if isinstance(index, int):
+            if index < 0:
+                index += len(self)
+            y, x = divmod(index, self.width)
+            index = Position(x, y)
+        if index not in self:
+            raise IndexError("Координата за межами поля")
+        return self._cells[index.y][index.x]
+
+    def __iter__(self) -> Iterator[Cell]:
         for row in self._cells:
             for cell in row:
                 yield cell
 
-    def __str__(self):
+    def iter_targets(self) -> Iterator[Position]:
+        """Генератор координат цільових клітинок."""
+        for cell in self:
+            if cell.is_target:
+                yield cell.position
+
+    def __str__(self) -> str:
         return "\n".join("".join(str(cell) for cell in row) for row in self._cells)
 
-    def is_passable(self, position):
+    def is_passable(self, position: Position) -> bool:
         """Перевіряє межі поля та можливість стати на клітинку."""
         return position in self and self[position].passable
+
+
+# Завантаження та валідація рівнів
+
+class LevelError(Exception):
+    """Помилка читання або структури файла рівня."""
 
 
 class Level:
@@ -234,7 +277,8 @@ class Level:
 
     REQUIRED_METADATA = ("name", "author", "difficulty")
 
-    def __init__(self, path, metadata, terrain, player, boxes):
+    def __init__(self, path: Path, metadata: dict[str, str],
+                 terrain: list[list[str]], player: Position, boxes: set[Position]) -> None:
         self.id = path.stem
         self.path = path
         self.name = metadata["name"]
@@ -244,12 +288,12 @@ class Level:
         self.player_start = player
         # Порядок позицій стабільний, від верхнього рядка до нижнього.
         self.box_starts = tuple(sorted(boxes))
-        self.error = None
+        self.error: str | None = None
 
     @staticmethod
-    def parse_metadata(lines):
+    def parse_metadata(lines: list[str]) -> dict[str, str]:
         """Розбирає рядки заголовка та повертає словник метаданих."""
-        metadata = {}
+        metadata: dict[str, str] = {}
         for number, line in enumerate(lines, start=1):
             if not line.strip():
                 continue
@@ -264,10 +308,18 @@ class Level:
         return metadata
 
     @classmethod
-    def from_file(cls, path):
+    def from_file(cls, path: Path) -> Level:
         """Читає текстовий файл і створює Level після валідації мапи."""
-        with open(path, "r", encoding="utf-8-sig") as file:
-            lines = file.read().splitlines()
+        try:
+            with open(path, "r", encoding="utf-8-sig") as file:
+                lines = file.read().splitlines()
+            return cls._parse(path, lines)
+        except (OSError, UnicodeError, ValueError) as error:
+            raise LevelError(f"{path.name}: {error}") from error
+
+    @classmethod
+    def _parse(cls, path: Path, lines: list[str]) -> Level:
+        """Перевіряє метадані та структуру мапи."""
 
         if METADATA_SEPARATOR not in lines:
             raise ValueError("відсутній роздільник метаданих ---")
@@ -286,9 +338,9 @@ class Level:
         terrain = [list(line) for line in map_lines]
         width = len(terrain[0])
         height = len(terrain)
-        players = []
-        boxes = set()
-        targets = set()
+        players: list[Position] = []
+        boxes: set[Position] = set()
+        targets: set[Position] = set()
 
         for y, row in enumerate(terrain):
             line_number = separator + y + 2
@@ -333,23 +385,37 @@ class Level:
 class InvalidLevel:
     """Запис каталогу для файла, який не вдалося завантажити."""
 
-    def __init__(self, path, error):
+    def __init__(self, path: Path, error: Exception) -> None:
         self.id = path.stem
         self.name = path.stem
         self.path = path
         self.error = str(error)
 
 
-def load_levels(directory=LEVELS_DIR):
+def load_levels(directory: Path = LEVELS_DIR) -> list[Level | InvalidLevel]:
     """Повертає список рівнів, зберігаючи інформацію про пошкоджені файли."""
     paths = sorted(directory.glob("*.txt"))
-    levels = []
+    levels: list[Level | InvalidLevel] = []
     for path in paths:
         try:
             levels.append(Level.from_file(path))
-        except (OSError, UnicodeError, ValueError) as error:
+        except LevelError as error:
+            logger.warning("Помилка рівня: %s", error)
             levels.append(InvalidLevel(path, error))
+        finally:
+            logger.debug("Перевірку %s завершено", path.name)
     return levels
+
+
+# Ігрова логіка, стан партії та лічильники
+
+def log_action(method: Callable[[Game], None]) -> Callable[[Game], None]:
+    """Декоратор записує дію з партією в журнал налагодження."""
+    @wraps(method)
+    def wrapper(game: Game) -> None:
+        method(game)
+        logger.debug("%s: рівень %s, стан %s", method.__name__, game.level.id, game.state.value)
+    return wrapper
 
 
 class Game:
@@ -358,14 +424,14 @@ class Game:
     Приймає команди через update(); не читає клавіатуру та нічого не друкує.
     """
 
-    def __init__(self, level):
+    def __init__(self, level: Level) -> None:
         self.level = level
         self.field = Field(level.terrain)
         self.player = Player(level.player_start)
         self.field[self.player.position].on_enter(self.player)
 
         # Словник позиція -> ящик. Координати використовуються як ключі.
-        self.boxes = {}
+        self.boxes: dict[Position, Box] = {}
         for position in level.box_starts:
             box = Box(position)
             self.field[position].on_enter(box)
@@ -375,30 +441,30 @@ class Game:
         self.__moves = 0
         self.pushes = 0
         self.state = GameState.PLAYING
-        self.message = "Перемістіть усі ящики на цілі!"
+        self.message: str | None = "Перемістіть усі ящики на цілі!"
         self._elapsed = 0.0
-        self._started_at = None
+        self._started_at: float | None = None
         self._check_end()
 
     @property
-    def moves(self):
+    def moves(self) -> int:
         """Повертає кількість успішних ходів."""
         return self.__moves
 
     @moves.setter
-    def moves(self, value):
+    def moves(self, value: int) -> None:
         """Дозволяє лише невід'ємну цілу кількість ходів."""
         if type(value) is not int or value < 0:
             raise ValueError("Кількість ходів має бути невід'ємним цілим числом")
         self.__moves = value
 
     @property
-    def remaining_targets(self):
+    def remaining_targets(self) -> int:
         """Обчислює кількість цілей, на яких ще немає ящиків."""
         return len(self.field.targets - set(self.boxes))
 
     @property
-    def is_won(self):
+    def is_won(self) -> bool:
         """Перевіряє, чи всі ящики розташовані на цілях."""
         if not self.boxes:
             return False
@@ -410,7 +476,7 @@ class Game:
         return False
 
     @property
-    def is_lost(self):
+    def is_lost(self) -> bool:
         """Перевіряє базову безвихідну ситуацію: ящик у куті поза ціллю."""
         for position, box in self.boxes.items():
             if box.on_target:
@@ -424,39 +490,41 @@ class Game:
         return False
 
     @property
-    def finished(self):
+    def finished(self) -> bool:
         """Показує, чи завершилася поточна партія."""
         return self.state in (GameState.WON, GameState.LOST)
 
     @property
-    def elapsed_time(self):
+    def elapsed_time(self) -> float:
         """Повертає активний час гри без урахування пауз."""
         if self._started_at is None:
             return self._elapsed
         return self._elapsed + time.perf_counter() - self._started_at
 
-    def _resume_clock(self):
+    def _resume_clock(self) -> None:
         if self.moves > 0 and self._started_at is None:
             self._started_at = time.perf_counter()
 
-    def _pause_clock(self):
+    def _pause_clock(self) -> None:
         if self._started_at is not None:
             self._elapsed = self.elapsed_time
             self._started_at = None
 
-    def pause(self):
+    @log_action
+    def pause(self) -> None:
         """Зупиняє секундомір і переводить активну партію на паузу."""
         if self.state is GameState.PLAYING:
             self._pause_clock()
             self.state = GameState.PAUSED
 
-    def resume(self):
+    @log_action
+    def resume(self) -> None:
         """Продовжує партію з поточного місця."""
         if self.state is GameState.PAUSED:
             self.state = GameState.PLAYING
             self._resume_clock()
 
-    def _check_end(self):
+    def _check_end(self) -> None:
         if self.is_won:
             self.state = GameState.WON
         elif self.is_lost:
@@ -464,11 +532,12 @@ class Game:
         if self.finished:
             self._pause_clock()
 
-    def update(self, direction):
+    def update(self, direction: Direction | None) -> bool:
         """Виконує хід у заданому напрямку, перевіряє правила та оновлює стан.
 
         Повертає True, якщо гравець змінив позицію.
         """
+        logger.debug("Команда руху: %s", direction)
         if self.state is not GameState.PLAYING:
             return False
         if direction is None:
@@ -506,4 +575,5 @@ class Game:
         self.moves += 1
         self._resume_clock()
         self._check_end()
+        logger.info("Рівень %s, хід %s: %s", self.level.id, self.moves, self.state.value)
         return True
