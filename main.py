@@ -251,7 +251,7 @@ class ConsoleView:
 
 def change_player_name(current_name: str) -> str:
     """Повертає нове ім'я або залишає попереднє, якщо введення некоректне."""
-    clear_screen()
+    set_cursor(True)
     name = input(f"Ім'я гравця ({current_name}): ").strip()
     if not name:
         return current_name
